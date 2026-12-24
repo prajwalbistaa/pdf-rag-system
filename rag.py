@@ -24,13 +24,43 @@ from pypdf import PdfReader
 
 load_dotenv()
 
+
+def positive_int_env(name: str, default: int) -> int:
+    raw_value = os.getenv(name)
+    if raw_value is None:
+        return default
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be an integer.") from exc
+    if value <= 0:
+        raise RuntimeError(f"{name} must be greater than zero.")
+    return value
+
+
+def non_negative_int_env(name: str, default: int) -> int:
+    raw_value = os.getenv(name)
+    if raw_value is None:
+        return default
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be an integer.") from exc
+    if value < 0:
+        raise RuntimeError(f"{name} must be zero or greater.")
+    return value
+
+
 EMBEDDING_MODEL = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
-CHAT_MODEL = os.getenv("OPENAI_CHAT_MODEL", "gpt-6-luna")
+CHAT_MODEL = os.getenv("OPENAI_CHAT_MODEL", "gpt-4.1-mini")
 CHROMA_PATH = os.getenv("CHROMA_PATH", "./chroma_db")
 COLLECTION_NAME = os.getenv("CHROMA_COLLECTION", "handbook")
-CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "300"))
-CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "50"))
-TOP_K = int(os.getenv("TOP_K", "3"))
+CHUNK_SIZE = positive_int_env("CHUNK_SIZE", 300)
+CHUNK_OVERLAP = non_negative_int_env("CHUNK_OVERLAP", 50)
+TOP_K = positive_int_env("TOP_K", 3)
+
+if CHUNK_OVERLAP < 0 or CHUNK_OVERLAP >= CHUNK_SIZE:
+    raise RuntimeError("CHUNK_OVERLAP must be at least 0 and smaller than CHUNK_SIZE.")
 
 
 def get_openai_client() -> OpenAI:
@@ -140,14 +170,20 @@ def search(question: str, k: int = TOP_K) -> tuple[list[str], list[dict]]:
     """Find the k nearest chunks to a question using vector similarity."""
     if not question.strip():
         raise ValueError("Please enter a non-empty question.")
+    if k <= 0:
+        raise ValueError("The number of retrieved chunks must be greater than zero.")
 
     client = get_openai_client()
     collection = get_collection()
-    if collection.count() == 0:
+    document_count = collection.count()
+    if document_count == 0:
         raise RuntimeError("The vector database is empty. Run the index command first.")
 
     query_vector = embed_texts(client, [question])[0]
-    result = collection.query(query_embeddings=[query_vector], n_results=k)
+    result = collection.query(
+        query_embeddings=[query_vector],
+        n_results=min(k, document_count),
+    )
     documents = result.get("documents", [[]])[0] or []
     metadatas = result.get("metadatas", [[]])[0] or []
     return documents, metadatas
